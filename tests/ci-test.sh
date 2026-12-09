@@ -1213,6 +1213,9 @@ test_scan_secrets_hash_context() {
   allow_case "MANIFEST $HEX" "manifest line"
   allow_case "$HEX  a.txt${NL}$HEX2  b.txt" "two shasum lines"
   allow_case "\$ shasum -a 256 f${NL}$HEX  f${NL}done" "terminal output with context line"
+  allow_case "/var/folders/xx/abc123/T/orca-handoff-deadbeef01234567-501/${HEX}.txt" "orca-handoff transcript path at EOL"
+  allow_case "/tmp/orca-handoff-ab12-501/${HEX}.txt is the saved transcript" "orca-handoff transcript path followed by space"
+  allow_case "Saved record:${NL}/var/folders/xx/abc123/T/orca-handoff-AB12CD34-501/${HEX}.txt${NL}Read it." "orca-handoff path on its own line in multiline prompt"
 
   # Blocked: standalone, key material on the line, or a bare second digest.
   assert_eq "$(run_scan "$HEX")" "2" "blocked: bare hex alone"
@@ -1228,6 +1231,17 @@ test_scan_secrets_hash_context() {
   assert_eq "$(run_scan "sha256 ok${NL}$HEX")" "2" "blocked: context on a different line"
   assert_eq "$(run_scan "sha256 $HEX${NL}secret $HEX2")" "2" "blocked: key line after a hash line"
   assert_eq "$(run_scan "hash $(printf 'x%.0s' $(seq 50)) $HEX")" "2" "blocked: hash word too far before the hex"
+  # Orca handover transcript exemption stays narrow: keyed lines, wrong
+  # extensions, wrong directories, and extra bare digests still block.
+  assert_eq "$(run_scan "secret=/var/folders/xx/abc123/T/orca-handoff-deadbeef01234567-501/${HEX}.txt")" "2" "blocked: keyed orca-handoff line (secret=)"
+  assert_eq "$(run_scan "private key /tmp/orca-handoff-ab12-501/${HEX}.txt")" "2" "blocked: keyed orca-handoff line (private key)"
+  assert_eq "$(run_scan "/tmp/orca-handoff-ab12-501/${HEX}.txt key: foo")" "2" "blocked: keyed orca-handoff line (trailing key:)"
+  assert_eq "$(run_scan "/var/folders/xx/abc123/T/orca-handoff-ab12-501/${HEX}.key")" "2" "blocked: orca-handoff path with wrong extension (.key)"
+  assert_eq "$(run_scan "/var/folders/xx/abc123/T/orca-handoff-ab12-501/${HEX}.txt.bak")" "2" "blocked: orca-handoff path with extra extension (.txt.bak)"
+  assert_eq "$(run_scan "/var/folders/xx/abc123/T/orca-handoff-ab12-501/${HEX}")" "2" "blocked: orca-handoff path without .txt extension"
+  assert_eq "$(run_scan "/tmp/not-orca-handoff-ab12-501/${HEX}.txt")" "2" "blocked: prefix mismatch before orca-handoff"
+  assert_eq "$(run_scan "/tmp/orca-handoff-ab12-501/sub/${HEX}.txt")" "2" "blocked: nested subpath under orca-handoff"
+  assert_eq "$(run_scan "/tmp/orca-handoff-ab12-501/${HEX}.txt ${HEX2}")" "2" "blocked: second bare 64-hex after orca-handoff path"
   assert_eq "$(run_scan "Sha256 digest of file ${HEX}0")" "0" "allowed: 65 hex is not a 64-hex run"
 
   # Other rules are untouched by the hash exemption.
