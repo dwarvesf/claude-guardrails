@@ -34,9 +34,10 @@ fi
 # The 64-hex rule is shared with scan-commit.sh and also matches SHA-256
 # digests. In a prompt, a 64-hex run is judged line by line: it is allowed
 # when the line carries hash context (shasum output form, a hash word shortly
-# before it, a /tx/ style URL segment) and names no key material. A bare run,
-# or any run on a line that names key material, still blocks. Only this
-# prompt path is lenient; scan-commit.sh keeps the plain rule.
+# before it, a /tx/ style URL segment, or an /orca-handoff-<hex-id>/<64-hex>.txt
+# transcript path) and names no key material. A bare run, or any run on a
+# line that names key material, still blocks. Only this prompt path is
+# lenient; scan-commit.sh keeps the plain rule.
 HITS="$(
   echo "$INPUT" | jq -r --slurpfile pats "$PATTERNS_FILE" '
     (.prompt // "") as $p |
@@ -48,7 +49,8 @@ HITS="$(
       ($before | test("^\\s*$")) and ($after | test("^ [ *]\\S"))
       or ($before | test("(?i)(sha-?[0-9]+|digest|checksum|hash|commit|oid|\\btxid|\\btx\\b|manifest).{0,40}$"))
       or ($before | test("(?i)^\\s*sha-?[0-9]*\\s*\\(.*\\)\\s*=\\s*$"))
-      or ($before | test("(?i)https?://\\S*/(tx|txs|transaction|transactions|commit|commits|block|blocks)/$"));
+      or ($before | test("(?i)https?://\\S*/(tx|txs|transaction|transactions|commit|commits|block|blocks)/$"))
+      or (($before | test("/orca-handoff-[0-9a-fA-F-]+/$")) and ($after | test("^\\.txt(\\s|$)")));
 
     def hex_hit($r):
       split("\n")
