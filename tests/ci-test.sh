@@ -1308,6 +1308,7 @@ test_scan_commit_merge_head() {
   mrepo "$BASE/m3"
   printf 'resolved\nk=%s\n' "$AWS" > "$BASE/m3/conflict.txt"
   assert_eq "$(hook_rc "$BASE/m3")" "2" "blocked: fake AWS key introduced in the conflict resolution"
+  assert_eq "$(grep -c '^    conflict.txt$' "$BASE/err")/$(grep -c 'proof.md' "$BASE/err")" "1/0" "  ... block message lists conflict.txt, not main's proof.md"
 
   mrepo "$BASE/m4"
   echo resolved > "$BASE/m4/conflict.txt"
@@ -1332,6 +1333,14 @@ test_scan_commit_merge_head() {
   echo resolved > "$BASE/m7/conflict.txt"
   git -C "$BASE/m7" rev-parse main main > "$BASE/m7/.git/MERGE_HEAD"
   assert_eq "$(hook_rc "$BASE/m7")" "2" "blocked: two-line (octopus) MERGE_HEAD keeps the full scan"
+
+  # The branch's own lines are part of what the merge adds over the incoming
+  # side, so a 64-hex the branch already carries is scanned again on the merge.
+  mrepo "$BASE/m9"
+  ( cd "$BASE/m9" && git merge --abort && printf 'own digest: %s\n' "$HEX2" > own.md \
+      && git add own.md && git commit -qm own && { git merge -q main >/dev/null 2>&1 || true; } )
+  echo resolved > "$BASE/m9/conflict.txt"
+  assert_eq "$(hook_rc "$BASE/m9")" "2" "blocked: a 64-hex the branch itself carries is still scanned on the merge"
 
   # Linked worktree: MERGE_HEAD lives in the worktree's own git dir.
   mrepo "$BASE/m8"

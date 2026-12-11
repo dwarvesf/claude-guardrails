@@ -195,23 +195,23 @@ if [[ -z "$REPOS" ]]; then
   exit 0
 fi
 
-# Print the names of patterns matched by the staged diff of repo $1. Return 1
-# when any stage of the scan fails, so the caller blocks instead of passing.
-scan_repo() {
-  local repo="$1" diff added mh base=""
-  # A merge in progress (a conflicted merge finished by `git commit`): diff
-  # against the incoming side, not HEAD, so the lines the merge brings in from
-  # it (main's digests, say) are not re-scanned; the branch's own lines and the
-  # conflict resolutions still are. --git-path: MERGE_HEAD is per worktree. One
-  # parent only; an octopus (several lines) keeps the full scan. A MERGE_HEAD
-  # that is there but cannot be read as a commit fails the scan.
+# Print the commit a merge in progress in repo $1 brings in, or nothing when
+# there is none. A conflicted merge is finished by `git commit`; its scan then
+# diffs against this commit instead of HEAD, so the lines the merge brings in
+# from the incoming side (main's digests, say) are not re-scanned, while the
+# branch's own lines and the conflict resolutions still are. --git-path:
+# MERGE_HEAD is per worktree. One parent only; an octopus (several lines) keeps
+# the full scan. A MERGE_HEAD that is there but cannot be read as a commit
+# returns 1, so the scan fails closed.
+merge_head() {
+  local repo="$1" mh
   mh="$(git -C "$repo" rev-parse --git-path MERGE_HEAD 2>/dev/null)" || {
     echo "scan-commit: cannot locate MERGE_HEAD in $repo" >&2
     return 1
   }
   [[ "$mh" == /* ]] || mh="$repo/$mh"
   if [[ -e "$mh" && "$(grep -c . "$mh" 2>/dev/null)" == 1 ]]; then
-    base="$(git -C "$repo" rev-parse -q --verify "$(head -n 1 "$mh")^{commit}" 2>/dev/null)" || {
+    git -C "$repo" rev-parse -q --verify "$(head -n 1 "$mh")^{commit}" 2>/dev/null || {
       echo "scan-commit: cannot read MERGE_HEAD in $repo" >&2
       return 1
     }
@@ -219,6 +219,13 @@ scan_repo() {
     echo "scan-commit: cannot read MERGE_HEAD in $repo" >&2
     return 1
   fi
+}
+
+# Print the names of patterns matched by the staged diff of repo $1. Return 1
+# when any stage of the scan fails, so the caller blocks instead of passing.
+scan_repo() {
+  local repo="$1" diff added base
+  base="$(merge_head "$repo")" || return 1
   # Scan only staged changes, not the entire file. This avoids re-flagging
   # secrets that were already committed before the hook existed, and keeps
   # the scan bounded to what's about to be recorded.
@@ -345,7 +352,8 @@ while IFS= read -r repo; do
     continue
   fi
   # Show which staged files contain changes so the user knows where to look.
-  FILES="$(git -C "$repo" diff --cached --name-only 2>/dev/null | head -10)"
+  BASE="$(merge_head "$repo" 2>/dev/null || true)"
+  FILES="$(git -C "$repo" diff --cached --name-only ${BASE:+"$BASE"} 2>/dev/null | head -10)"
   REPORT="$REPORT${NL}Repository: $repo${NL}  Matched pattern(s):${NL}$(echo "$HITS" | LC_ALL=C sed 's/^/    - /')${NL}  Files with staged changes:${NL}$(echo "$FILES" | LC_ALL=C sed 's/^/    /')${NL}"
 done <<< "$REPOS"
 
