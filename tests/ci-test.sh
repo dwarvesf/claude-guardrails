@@ -1268,7 +1268,8 @@ test_scan_commit_merge_head() {
 
   # mrepo <dir>: main gains a 64-hex proof file and a digest line in
   # conflict.txt (as if both had landed on main through review); branch feat
-  # changes conflict.txt too. `git merge main` on feat stops on the conflict,
+  # changes conflict.txt too; origin/main holds main (it was pushed). `git
+  # merge main` on feat stops on the conflict,
   # so the merge is finished by `git commit`, the command the hook sees.
   mrepo() {
     rm -rf "$1"
@@ -1279,6 +1280,7 @@ test_scan_commit_merge_head() {
         && git checkout -q -b feat && echo feat-side > conflict.txt && git commit -qam feat \
         && git checkout -q main && printf 'main-side\nconfig digest: %s\n' "$HEX" > conflict.txt \
         && printf 'config digest: %s\n' "$HEX" > proof.md && git add . && git commit -qm main \
+        && git update-ref refs/remotes/origin/main main \
         && git checkout -q feat && { git merge -q main >/dev/null 2>&1 || true; } )
   }
   # hook_rc <dir>: stage everything in <dir>, run the hook on `git commit`
@@ -1341,6 +1343,18 @@ test_scan_commit_merge_head() {
       && git add own.md && git commit -qm own && { git merge -q main >/dev/null 2>&1 || true; } )
   echo resolved > "$BASE/m9/conflict.txt"
   assert_eq "$(hook_rc "$BASE/m9")" "2" "blocked: a 64-hex the branch itself carries is still scanned on the merge"
+
+  # MERGE_HEAD is trusted only when a remote-tracking ref contains it. Merging
+  # a stash (or any local commit) keeps the full scan.
+  mrepo "$BASE/m10"
+  ( cd "$BASE/m10" && git merge --abort && printf 'k=%s\n' "$AWS" > stashed.txt && git add stashed.txt \
+      && git stash -q && git merge -q --no-ff --no-commit 'stash@{0}' >/dev/null 2>&1 )
+  assert_eq "$(test -f "$BASE/m10/.git/MERGE_HEAD" && git -C "$BASE/m10" diff --cached --name-only)" "stashed.txt" "fixture: stash merge left a MERGE_HEAD and staged the key"
+  assert_eq "$(hook_rc "$BASE/m10")" "2" "blocked: merge of a stash carrying a fake AWS key"
+  mrepo "$BASE/m11"
+  git -C "$BASE/m11" update-ref -d refs/remotes/origin/main
+  echo resolved > "$BASE/m11/conflict.txt"
+  assert_eq "$(hook_rc "$BASE/m11")" "2" "blocked: incoming side on no remote-tracking ref keeps the full scan"
 
   # Linked worktree: MERGE_HEAD lives in the worktree's own git dir.
   mrepo "$BASE/m8"

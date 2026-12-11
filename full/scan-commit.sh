@@ -201,20 +201,28 @@ fi
 # from the incoming side (main's digests, say) are not re-scanned, while the
 # branch's own lines and the conflict resolutions still are. --git-path:
 # MERGE_HEAD is per worktree. One parent only; an octopus (several lines) keeps
-# the full scan. A MERGE_HEAD that is there but cannot be read as a commit
-# returns 1, so the scan fails closed.
+# the full scan, and so does an incoming side that no remote-tracking ref
+# contains (merging a stash would otherwise carry a key in unscanned). A
+# MERGE_HEAD that is there but cannot be read as a commit returns 1, so the
+# scan fails closed.
 merge_head() {
-  local repo="$1" mh
+  local repo="$1" mh base
   mh="$(git -C "$repo" rev-parse --git-path MERGE_HEAD 2>/dev/null)" || {
     echo "scan-commit: cannot locate MERGE_HEAD in $repo" >&2
     return 1
   }
   [[ "$mh" == /* ]] || mh="$repo/$mh"
   if [[ -e "$mh" && "$(grep -c . "$mh" 2>/dev/null)" == 1 ]]; then
-    git -C "$repo" rev-parse -q --verify "$(head -n 1 "$mh")^{commit}" 2>/dev/null || {
+    base="$(git -C "$repo" rev-parse -q --verify "$(head -n 1 "$mh")^{commit}" 2>/dev/null)" || {
       echo "scan-commit: cannot read MERGE_HEAD in $repo" >&2
       return 1
     }
+    # Trusted only when a remote-tracking ref contains it (it was pushed, so it
+    # went through review and this scan); a stash, a local commit or an
+    # unpushed branch keeps the full scan.
+    if [[ -n "$(git -C "$repo" for-each-ref --count=1 --contains "$base" --format=x refs/remotes 2>/dev/null)" ]]; then
+      echo "$base"
+    fi
   elif [[ -e "$mh" && ! -r "$mh" ]]; then
     echo "scan-commit: cannot read MERGE_HEAD in $repo" >&2
     return 1
