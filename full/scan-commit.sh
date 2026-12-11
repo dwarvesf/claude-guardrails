@@ -198,11 +198,31 @@ fi
 # Print the names of patterns matched by the staged diff of repo $1. Return 1
 # when any stage of the scan fails, so the caller blocks instead of passing.
 scan_repo() {
-  local repo="$1" diff added
+  local repo="$1" diff added mh base=""
+  # A merge in progress (a conflicted merge finished by `git commit`): diff
+  # against the incoming side, not HEAD, so the lines the merge brings in from
+  # it (main's digests, say) are not re-scanned; the branch's own lines and the
+  # conflict resolutions still are. --git-path: MERGE_HEAD is per worktree. One
+  # parent only; an octopus (several lines) keeps the full scan. A MERGE_HEAD
+  # that is there but cannot be read as a commit fails the scan.
+  mh="$(git -C "$repo" rev-parse --git-path MERGE_HEAD 2>/dev/null)" || {
+    echo "scan-commit: cannot locate MERGE_HEAD in $repo" >&2
+    return 1
+  }
+  [[ "$mh" == /* ]] || mh="$repo/$mh"
+  if [[ -e "$mh" && "$(grep -c . "$mh" 2>/dev/null)" == 1 ]]; then
+    base="$(git -C "$repo" rev-parse -q --verify "$(head -n 1 "$mh")^{commit}" 2>/dev/null)" || {
+      echo "scan-commit: cannot read MERGE_HEAD in $repo" >&2
+      return 1
+    }
+  elif [[ -e "$mh" && ! -r "$mh" ]]; then
+    echo "scan-commit: cannot read MERGE_HEAD in $repo" >&2
+    return 1
+  fi
   # Scan only staged changes, not the entire file. This avoids re-flagging
   # secrets that were already committed before the hook existed, and keeps
   # the scan bounded to what's about to be recorded.
-  diff="$(git -C "$repo" diff --cached --unified=0 --no-color 2>/dev/null)" || {
+  diff="$(git -C "$repo" diff --cached --unified=0 --no-color ${base:+"$base"} 2>/dev/null)" || {
     echo "scan-commit: git diff failed in $repo" >&2
     return 1
   }
