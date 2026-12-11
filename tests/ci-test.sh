@@ -1251,6 +1251,135 @@ test_scan_secrets_hash_context() {
   finish
 }
 
+test_scan_commit_merge_head() {
+  echo "=== scan-commit-merge-head: a merge commit is scanned against MERGE_HEAD ==="
+  clean_claude_dir
+
+  bash "$REPO_DIR/install.sh" lite
+
+  HOOK="$CLAUDE_DIR/hooks/scan-commit/scan-commit.sh"
+  assert_file_executable "$HOOK" "scan-commit hook is executable"
+
+  # Fixtures built at runtime so no literal lands in this source file.
+  HEX="$(printf 'ab%.0s' $(seq 32))"
+  HEX2="$(printf 'cd%.0s' $(seq 32))"
+  AWS="AK""IA$(printf 'A%.0s' $(seq 16))"
+  BASE="$HOME/merge-head"
+
+  # mrepo <dir>: main gains a 64-hex proof file and a digest line in
+  # conflict.txt (as if both had landed on main through review); branch feat
+  # changes conflict.txt too; origin/main holds main (it was pushed). `git
+  # merge main` on feat stops on the conflict,
+  # so the merge is finished by `git commit`, the command the hook sees.
+  mrepo() {
+    rm -rf "$1"
+    mkdir -p "$1"
+    ( cd "$1" && git init -q && git config user.email test@example.com \
+        && git config user.name "Scan Commit Test" && git checkout -q -b main \
+        && echo base > conflict.txt && git add . && git commit -qm base \
+        && git checkout -q -b feat && echo feat-side > conflict.txt && git commit -qam feat \
+        && git checkout -q main && printf 'main-side\nconfig digest: %s\n' "$HEX" > conflict.txt \
+        && printf 'config digest: %s\n' "$HEX" > proof.md && git add . && git commit -qm main \
+        && git update-ref refs/remotes/origin/main main \
+        && git checkout -q feat && { git merge -q main >/dev/null 2>&1 || true; } )
+  }
+  # hook_rc <dir>: stage everything in <dir>, run the hook on `git commit`
+  # there, print its exit code (stderr to $BASE/err).
+  hook_rc() {
+    local code
+    ( cd "$1" && git add -A )
+    set +e
+    jq -n --arg cwd "$1" '{tool_input:{command:"git commit --no-edit"}, cwd:$cwd}' \
+      | "$HOOK" >/dev/null 2>"$BASE/err"
+    code=$?
+    set -e
+    echo "$code"
+  }
+  mkdir -p "$BASE"
+
+  mrepo "$BASE/m1"
+  assert_eq "$(test -f "$BASE/m1/.git/MERGE_HEAD" && echo yes)" "yes" "fixture: merge stopped on a conflict, MERGE_HEAD present"
+  echo resolved > "$BASE/m1/conflict.txt"
+  assert_eq "$(hook_rc "$BASE/m1")" "0" "allowed: merge bringing in main-side 64-hex digests"
+  assert_eq "$(git -C "$BASE/m1" diff --cached -- proof.md | grep -c "$HEX")" "1" "control: the HEAD diff the old hook scanned holds main's proof.md digest"
+
+  mrepo "$BASE/m2"
+  printf 'main-side\nconfig digest: %s\nfeat-side\n' "$HEX" > "$BASE/m2/conflict.txt"
+  assert_eq "$(hook_rc "$BASE/m2")" "0" "allowed: resolution keeping main's digest line in the conflicted file"
+
+  mrepo "$BASE/m3"
+  printf 'resolved\nk=%s\n' "$AWS" > "$BASE/m3/conflict.txt"
+  assert_eq "$(hook_rc "$BASE/m3")" "2" "blocked: fake AWS key introduced in the conflict resolution"
+  assert_eq "$(grep -c '^    conflict.txt$' "$BASE/err")/$(grep -c 'proof.md' "$BASE/err")" "1/0" "  ... block message lists conflict.txt, not main's proof.md"
+
+  mrepo "$BASE/m4"
+  echo resolved > "$BASE/m4/conflict.txt"
+  printf 'other digest: %s\n' "$HEX2" > "$BASE/m4/new.md"
+  assert_eq "$(hook_rc "$BASE/m4")" "2" "blocked: a new 64-hex the merge adds over the incoming side"
+
+  mrepo "$BASE/m5"
+  echo resolved > "$BASE/m5/conflict.txt"
+  ( cd "$BASE/m5" && git add -A && git commit -q --no-edit )
+  printf 'k=%s\n' "$AWS" > "$BASE/m5/after.txt"
+  assert_eq "$(hook_rc "$BASE/m5")" "2" "blocked: same fake AWS key in a normal commit after the merge"
+  printf 'digest: %s\n' "$HEX" > "$BASE/m5/after.txt"
+  assert_eq "$(hook_rc "$BASE/m5")" "2" "blocked: same main-side digest in a normal commit"
+
+  mrepo "$BASE/m6"
+  echo resolved > "$BASE/m6/conflict.txt"
+  echo not-a-commit > "$BASE/m6/.git/MERGE_HEAD"
+  assert_eq "$(hook_rc "$BASE/m6")" "2" "blocked: MERGE_HEAD that is not a commit fails closed"
+  assert_eq "$(grep -c 'cannot read MERGE_HEAD' "$BASE/err")" "1" "  ... and says it cannot read MERGE_HEAD"
+
+  mrepo "$BASE/m7"
+  echo resolved > "$BASE/m7/conflict.txt"
+  git -C "$BASE/m7" rev-parse main main > "$BASE/m7/.git/MERGE_HEAD"
+  assert_eq "$(hook_rc "$BASE/m7")" "2" "blocked: two-line (octopus) MERGE_HEAD keeps the full scan"
+
+  # The branch's own lines are part of what the merge adds over the incoming
+  # side, so a 64-hex the branch already carries is scanned again on the merge.
+  mrepo "$BASE/m9"
+  ( cd "$BASE/m9" && git merge --abort && printf 'own digest: %s\n' "$HEX2" > own.md \
+      && git add own.md && git commit -qm own && { git merge -q main >/dev/null 2>&1 || true; } )
+  echo resolved > "$BASE/m9/conflict.txt"
+  assert_eq "$(hook_rc "$BASE/m9")" "2" "blocked: a 64-hex the branch itself carries is still scanned on the merge"
+
+  # MERGE_HEAD is trusted only when a remote-tracking ref contains it. Merging
+  # a stash (or any local commit) keeps the full scan.
+  mrepo "$BASE/m10"
+  ( cd "$BASE/m10" && git merge --abort && printf 'k=%s\n' "$AWS" > stashed.txt && git add stashed.txt \
+      && git stash -q && git merge -q --no-ff --no-commit 'stash@{0}' >/dev/null 2>&1 )
+  assert_eq "$(test -f "$BASE/m10/.git/MERGE_HEAD" && git -C "$BASE/m10" diff --cached --name-only)" "stashed.txt" "fixture: stash merge left a MERGE_HEAD and staged the key"
+  assert_eq "$(hook_rc "$BASE/m10")" "2" "blocked: merge of a stash carrying a fake AWS key"
+  mrepo "$BASE/m11"
+  git -C "$BASE/m11" update-ref -d refs/remotes/origin/main
+  echo resolved > "$BASE/m11/conflict.txt"
+  assert_eq "$(hook_rc "$BASE/m11")" "2" "blocked: incoming side on no remote-tracking ref keeps the full scan"
+
+  # Linked worktree: MERGE_HEAD lives in the worktree's own git dir.
+  mrepo "$BASE/m8"
+  git -C "$BASE/m8" merge --abort
+  git -C "$BASE/m8" checkout -q main
+  git -C "$BASE/m8" worktree add -q "$BASE/m8-wt" feat
+  ( cd "$BASE/m8-wt" && { git merge -q main >/dev/null 2>&1 || true; } )
+  assert_eq "$(test -f "$(git -C "$BASE/m8-wt" rev-parse --git-path MERGE_HEAD)" && echo yes)" "yes" "fixture: linked worktree has its own MERGE_HEAD"
+  echo resolved > "$BASE/m8-wt/conflict.txt"
+  assert_eq "$(hook_rc "$BASE/m8-wt")" "0" "allowed: linked worktree merge with main-side digests"
+  printf 'resolved\nk=%s\n' "$AWS" > "$BASE/m8-wt/conflict.txt"
+  assert_eq "$(hook_rc "$BASE/m8-wt")" "2" "blocked: linked worktree, fake AWS key in the resolution"
+
+  # Session cwd is the parent; the command names the worktree with cd.
+  echo resolved > "$BASE/m8-wt/conflict.txt"
+  ( cd "$BASE/m8-wt" && git add -A )
+  set +e
+  jq -n --arg cwd "$BASE" '{tool_input:{command:"cd m8-wt && git commit --no-edit"}, cwd:$cwd}' | "$HOOK" >/dev/null 2>&1
+  code=$?
+  set -e
+  assert_eq "$code" "0" "allowed: cd <worktree> && git commit form, MERGE_HEAD resolved per repo"
+
+  finish
+}
+
 # --- Dispatch ---
 
 echo "Scenario: $SCENARIO"
@@ -1273,9 +1402,10 @@ case "$SCENARIO" in
   bip39-scan)        test_bip39_scan ;;
   wallet-key-regex)  test_wallet_key_regex ;;
   scan-secrets-hash-context) test_scan_secrets_hash_context ;;
+  scan-commit-merge-head) test_scan_commit_merge_head ;;
   *)
     echo "Unknown scenario: $SCENARIO"
-    echo "Available: lite-fresh, full-fresh, lite-idempotent, full-idempotent, lite-roundtrip, full-roundtrip, merge-existing, scan-commit, scan-commit-cargo-lock, scan-commit-target-repo, push-hook, schema-remediation, bip39-scan, wallet-key-regex, scan-secrets-hash-context"
+    echo "Available: lite-fresh, full-fresh, lite-idempotent, full-idempotent, lite-roundtrip, full-roundtrip, merge-existing, scan-commit, scan-commit-cargo-lock, scan-commit-target-repo, push-hook, schema-remediation, bip39-scan, wallet-key-regex, scan-secrets-hash-context, scan-commit-merge-head"
     exit 1
     ;;
 esac
