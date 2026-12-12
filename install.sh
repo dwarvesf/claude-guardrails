@@ -63,6 +63,18 @@ if [[ -f "$SETTINGS" ]]; then
     def paren:
       if test("^[A-Za-z]+\\(") then .
       else sub("^(?<v>[A-Za-z]+) +(?<p>.+)$"; "\(.v)(\(.p))") end;
+    def legacy_push_hook:
+      (.matcher == "Bash") and ((.hooks | length) == 1) and (
+        (.hooks[0].command // "") as $c |
+        [
+          "git\\s+push\\s+.*\\b(main|master|production)\\b",
+          "(^|[&|;(])[[:space:]]*git[[:space:]]+push[[:space:]]+.*\\b(main|master|production)([[:space:];|&)]|$)"
+        ] as $pats |
+        ["main/master/production", "protected branch"] as $targets |
+        any($pats[]; . as $p | any($targets[]; . as $t |
+          $c == ("bash -c \u0027CMD=$(cat | jq -r \".tool_input.command // empty\"); if echo \"$CMD\" | grep -qEi \"" + $p + "\"; then echo \"BLOCKED: Direct push to " + $t + ". Use a feature branch and PR.\" >&2; exit 2; fi\u0027")
+        ))
+      );
     .[0] as $existing | .[1] as $new |
     ($existing * $new) |
     ($new.permissions.deny // []) as $variant_deny |
@@ -73,7 +85,8 @@ if [[ -f "$SETTINGS" ]]; then
       | unique
     ) |
     .hooks.PreToolUse = (
-      [($existing.hooks.PreToolUse // [])[], ($new.hooks.PreToolUse // [])[]]
+      [($existing.hooks.PreToolUse // [])[] | select(legacy_push_hook | not)]
+      + ($new.hooks.PreToolUse // [])
       | unique
     ) |
     .hooks.UserPromptSubmit = (

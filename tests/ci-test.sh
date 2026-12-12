@@ -959,6 +959,24 @@ test_push_hook() {
   assert_eq "$(run_push_hook "git fetch && git push origin $B")"     "2" "chained fetch && push blocked"
   assert_eq "$(run_push_hook "git status; git push origin $B")"      "2" "semicolon-chained push blocked"
   assert_eq "$(run_push_hook "(git push origin $B)")"                "2" "subshell-wrapped push blocked"
+  assert_eq "$(run_push_hook "git push -u origin $B")"               "2" "push -u to main blocked"
+  assert_eq "$(run_push_hook "git push -f origin $M")"               "2" "push -f to master blocked"
+  assert_eq "$(run_push_hook "git push origin +$B")"                 "2" "plus-prefixed force refspec +main blocked"
+  assert_eq "$(run_push_hook "git push origin HEAD:$B")"             "2" "HEAD:main refspec blocked"
+  assert_eq "$(run_push_hook "git push origin +HEAD:refs/heads/$B")" "2" "+HEAD:refs/heads/main refspec blocked"
+  assert_eq "$(run_push_hook "git push origin feat/x:refs/heads/$P")" "2" "feat/x:refs/heads/production refspec blocked"
+  assert_eq "$(run_push_hook "git push origin :$B")"                 "2" "remote protected branch deletion :main blocked"
+  assert_eq "$(run_push_hook "git push origin --delete $M")"         "2" "git push --delete master blocked"
+  assert_eq "$(run_push_hook "git push --repo origin $B")"           "2" "git push --repo origin main blocked"
+  assert_eq "$(run_push_hook "git -C /tmp/repo push origin $B")"     "2" "git -C <dir> push to main blocked"
+  assert_eq "$(run_push_hook "git -c http.sslVerify=false -C '/tmp/my repo' push origin $M")" "2" "git -c/-C push to master blocked"
+  assert_eq "$(run_push_hook "GIT_SSH_COMMAND=ssh git push origin $P")" "2" "env-prefixed push to production blocked"
+  assert_eq "$(run_push_hook "git push origin \"$B\"")"              "2" "quoted protected branch name blocked"
+  assert_eq "$(run_push_hook "echo \"don't\" && git push origin $B; echo 'done'")" "2" "apostrophe in dquote before squote does not hide push"
+  assert_eq "$(run_push_hook "echo \"\$(git push origin $B)\"")"     "2" "command substitution inside dquote blocked"
+  assert_eq "$(run_push_hook "echo \`git push origin $M\`")"         "2" "backtick command substitution blocked"
+  UNQUOTED_HD="$(printf 'cat <<EOF\n$(git push origin %s)\nEOF' "$B")"
+  assert_eq "$(run_push_hook "$UNQUOTED_HD")"                        "2" "command substitution inside unquoted heredoc blocked"
 
   echo "  -- cases that MUST allow (previously false-positived) --"
   assert_eq "$(run_push_hook "gh pr create --base $B --body \"see git push origin $B\"")" "0" "PR body containing trigger phrase allowed"
@@ -967,6 +985,59 @@ test_push_hook() {
   assert_eq "$(run_push_hook "git push origin feat/foo")"                                 "0" "feature branch push allowed"
   assert_eq "$(run_push_hook "git push origin main-feature-branch")"                      "0" "branch name with 'main' prefix allowed"
   assert_eq "$(run_push_hook "git log $B..HEAD")"                                         "0" "git log (non-push) allowed"
+  assert_eq "$(run_push_hook "git push -u origin feature/x; git rev-parse $B")"           "0" "feature push ; git rev-parse main allowed (#17)"
+  assert_eq "$(run_push_hook "git push -u origin feature/x && git log $B")"               "0" "feature push && git log main allowed (#17)"
+  assert_eq "$(run_push_hook "git push origin feature/x | grep $B")"                      "0" "feature push | grep main allowed (#17)"
+  assert_eq "$(run_push_hook "git commit -m \"docs: mentions a push to origin $B\"")"     "0" "commit message mentioning push to origin main allowed (#17)"
+  assert_eq "$(run_push_hook "git commit -m \"docs; git push origin $B\"")"               "0" "commit message with semicolon before git push allowed (#17)"
+  assert_eq "$(run_push_hook "git commit -m 'git push origin $B'")"                       "0" "single-quoted commit message allowed"
+  assert_eq "$(run_push_hook "git commit -m \"docs: don't run \\\"git push origin $B\\\" directly\"")" "0" "escaped quotes inside commit message allowed"
+  HEREDOC_COMMIT="$(printf 'git commit -m "$(cat <<\x27EOF\x27\nFix "git push origin %s" hook\nEOF\n)"' "$B")"
+  assert_eq "$(run_push_hook "$HEREDOC_COMMIT")"                                          "0" "heredoc commit message with inner quotes allowed"
+  assert_eq "$(run_push_hook "git push origin feature/x # open PR to $B")"                "0" "trailing comment mentioning main allowed"
+  assert_eq "$(run_push_hook "git push origin restore/$B-reland-2026-08-14")"             "0" "restore/main-reland-... branch allowed (#17)"
+  assert_eq "$(run_push_hook "git push origin feature/$B-nav")"                           "0" "feature/main-nav branch allowed"
+  assert_eq "$(run_push_hook "git push origin fix/$M-detail")"                            "0" "fix/master-detail branch allowed"
+  assert_eq "$(run_push_hook "git push origin $P-hotfix")"                                "0" "production-hotfix branch allowed"
+  assert_eq "$(run_push_hook "git push origin $B:feature/from-main")"                     "0" "pushing local main to remote feature branch allowed"
+  assert_eq "$(run_push_hook "git push origin :feature/x")"                               "0" "deleting remote feature branch allowed"
+  assert_eq "$(run_push_hook "git push -o merge_request.target=$B origin feature/x")"     "0" "-o merge_request.target=main on feature push allowed"
+  assert_eq "$(run_push_hook "git push --tags")"                                          "0" "git push --tags allowed"
+  assert_eq "$(run_push_hook "git push")"                                                 "0" "bare git push allowed"
+
+  echo "  -- variant parity & legacy upgrade migration --"
+  LITE_MSG="$(jq -n --arg c "git push origin $B" '{tool_input:{command:$c}}' | bash "$HOOK_WRAP" 2>&1 >/dev/null || true)"
+  assert_eq "$([[ "$LITE_MSG" == *"BLOCKED: Direct push to protected branch."* ]] && echo yes || echo no)" "yes" "lite push hook prints protected-branch message"
+
+  clean_claude_dir
+  bash "$REPO_DIR/install.sh" full >/dev/null
+  FULL_HOOK_CMD="$(jq -r '.hooks.PreToolUse[1].hooks[0].command' "$SETTINGS")"
+  FULL_WRAP="$HOME/push-hook-full-wrap.sh"
+  printf '%s\n' "$FULL_HOOK_CMD" > "$FULL_WRAP"
+  FULL_MSG="$(jq -n --arg c "git push origin $B" '{tool_input:{command:$c}}' | bash "$FULL_WRAP" 2>&1 >/dev/null || true)"
+  assert_eq "$([[ "$FULL_MSG" == *"BLOCKED: Direct push to $B/$M/$P."* ]] && echo yes || echo no)" "yes" "full push hook prints main/master/production message"
+  LITE_NORM="${HOOK_CMD/protected branch/$B\/$M\/$P}"
+  assert_eq "$([[ "$LITE_NORM" == "$FULL_HOOK_CMD" ]] && echo yes || echo no)" "yes" "lite and full push hooks share identical parser logic"
+
+  # Upgrading from the pre-#17 regex push hook must replace the legacy entry
+  # rather than leaving it beside the new hook (where it would still block
+  # feature pushes) and must subtract cleanly on uninstall.
+  clean_claude_dir
+  mkdir -p "$CLAUDE_DIR"
+  LEGACY_CMD="bash -c 'CMD=\$(cat | jq -r \".tool_input.command // empty\"); if echo \"\$CMD\" | grep -qEi \"(^|[&|;(])[[:space:]]*git[[:space:]]+push[[:space:]]+.*\\b($B|$M|$P)([[:space:];|&)]|\$)\"; then echo \"BLOCKED: Direct push to protected branch. Use a feature branch and PR.\" >&2; exit 2; fi'"
+  jq -n --arg lc "$LEGACY_CMD" '{
+    hooks: {
+      PreToolUse: [
+        {matcher: "Bash", hooks: [{type: "command", command: $lc}]},
+        {matcher: "Bash", hooks: [{type: "command", command: "bash -c \u0027echo custom push check\u0027"}]}
+      ]
+    }
+  }' > "$SETTINGS"
+  bash "$REPO_DIR/install.sh" lite >/dev/null
+  assert_eq "$(get_pre_hook_count)" "5" "legacy push hook replaced on upgrade (4 lite + 1 custom)"
+  assert_eq "$(jq '[.hooks.PreToolUse[].hooks[].command | select(contains("Direct push"))] | length' "$SETTINGS")" "1" "only one Direct push hook remains after upgrade"
+  bash "$REPO_DIR/uninstall.sh" lite >/dev/null
+  assert_eq "$(jq '.hooks.PreToolUse // [] | length' "$SETTINGS")" "1" "upgraded install subtracts cleanly on uninstall (custom preserved)"
 
   finish
 }
