@@ -264,6 +264,12 @@ scan_repo() {
   # 64 long could not match the rule anyway). Every other pattern scans the
   # full text, so a key on an exempt line or in a lockfile still blocks.
   #
+  # Digest keys, 64-hex pattern only: sed also masks a line that is nothing
+  # but a digest key, the separator, exactly 64 hex and an optional comma.
+  # The key is the whole word sha256 or ends in _sha256 (word characters
+  # only), bare or in matching quotes: JSON "source_sha256": "<hex>",
+  # TOML sha256 = "<hex>". Anything else on the line keeps it scanned.
+  #
   # Pin shape, 64-hex pattern only: `codex-hooks.json` is a hooks manifest whose
   # values are SHA-256 trust pins of hook scripts, written as a shell compare
   # inside a JSON string: `... | grep -q '^<hex> ' || ...`. For a file whose
@@ -288,6 +294,7 @@ scan_repo() {
   # (checked in jq), fails the scan. The mask uses [[:xdigit:]]: BSD sed in the
   # C locale is several times slower on a [0-9a-fA-F] range.
   local sep=$'\002' pinmark=$'\003'
+  local dk='([[:alnum:]_]*_)?sha256' hx='[[:xdigit:]]{64}'
   added="$(set -o pipefail; echo "$diff" | LC_ALL=C awk '
     BEGIN {
       split("uv.lock poetry.lock Pipfile.lock package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock go.sum Gemfile.lock flake.lock composer.lock Package.resolved SHA256SUMS", a, " ")
@@ -314,6 +321,7 @@ scan_repo() {
     }
     END { print "\002"; for (i = 1; i <= k; i++) print dv[i] }
   ' | LC_ALL=C sed -E -e "/^$sep\$/,\$s/sha256(: ?|=|-| [\"'])[[:xdigit:]]+/<sha256>/g" \
+      -e "/^$sep\$/,\$s/^[[:space:]]*(\"$dk\"|'$dk'|$dk)[[:space:]]*[:=][[:space:]]*(\"$hx\"|'$hx'|$hx)[[:space:]]*,?[[:space:]]*\$/<sha256>/" \
       -e "/^$pinmark/s/'\^[0-9a-f]+ '/<pin>/g" -e "s/^$pinmark//" \
     | LC_ALL=C tr '\200-\377' '?')" || {
     echo "scan-commit: extracting the staged lines failed in $repo" >&2
