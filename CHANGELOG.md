@@ -4,6 +4,16 @@ All notable changes to claude-guardrails are documented here. Format loosely fol
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-19
+
+### Fixed
+
+- **`lite/scan-commit.sh`, `full/scan-commit.sh`** - a quoted digest key no longer trips the 64-hex rule. A JSON line such as `"source_sha256": "<64 hex>"` blocked the commit, because the quote after the key defeated the `sha256:` mask. For that pattern only, the value of a key named exactly `sha256` or `*_sha256` is now masked, with key or value quoted or not, on the same line. `api_key`, `sha256_secret`, `api-sha256`, uppercase keys, a bare 64-hex and a second key on the same line still block, and every other pattern still scans the whole line. **Accepted tradeoff:** a real 64-hex key stored under `sha256` or `*_sha256` now passes. `scan-secrets.sh` is unchanged.
+
+### Added
+
+- **`scan-commit-cargo-lock` scenario, 21 more assertions** - 6 digest-key forms pass; 15 other keys, bare runs, split lines and a key under `source_sha256` block. Against the previous hook the 5 quoted forms fail.
+
 ## [0.4.4] - 2026-12-12
 
 ### Fixed

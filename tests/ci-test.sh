@@ -607,6 +607,30 @@ test_scan_commit_cargo_lock() {
   run_case "notes.txt" "sha512:$HEX" "2" "64-hex after a non-sha256 marker still blocked"
   run_case "uv.lock.bak" "$HEX" "2" "64-hex in uv.lock.bak still blocked"
 
+  # Digest keys, 64-hex pattern only: the value of a key named exactly sha256 or
+  # *_sha256 passes, with key or value quoted or not. Any other key blocks.
+  run_case "map.yml" "source_sha256: $HEX" "0" "source_sha256: <hex> allowed"
+  run_case "responsibilities.json" "  \"source_sha256\": \"$HEX\"," "0" "JSON source_sha256 allowed"
+  run_case "a.json" "{\"config_sha256\":\"$HEX\"}" "0" "compact JSON *_sha256 allowed"
+  run_case "a.json" "  \"sha256\": \"$HEX\"" "0" "JSON sha256 allowed"
+  run_case "map.yml" "source_sha256: '$HEX'" "0" "single-quoted YAML source_sha256 allowed"
+  run_case "a.toml" "sha256 = \"$HEX\"" "0" "TOML sha256 allowed"
+  run_case "map.yml" "api_key: $HEX" "2" "api_key: <hex> still blocked"
+  run_case "a.json" "  \"api_key\": \"$HEX\"" "2" "JSON api_key still blocked"
+  run_case "notes.txt" "$HEX" "2" "bare 64-hex still blocked"
+  run_case "a.json" "  \"$HEX\"" "2" "quoted bare 64-hex still blocked"
+  local key
+  for key in sha256_secret source_sha256_key apisha256 api-sha256 api.sha256 SOURCE_SHA256; do
+    run_case "a.json" "  \"$key\": \"$HEX\"" "2" "JSON $key still blocked"
+  done
+  run_case "a.json" "\"source_sha256\": \"0x$HEX\"" "2" "0x-prefixed value under source_sha256 still blocked"
+  run_case "a.json" "{\"source_sha256\": \"$HEX\", \"api_key\": \"$HEX\"}" "2" "second key on a source_sha256 line still blocked"
+  run_case "a.json" "\"source_sha256\": \"$HEX\",
+\"$HEX\"" "2" "bare 64-hex line after a digest line still blocked"
+  run_case "a.json" "\"source_sha256\":
+\"$HEX\"" "2" "value on the line after its digest key still blocked"
+  run_case "a.json" "\"source_sha256\": \"$AK\"" "2" "key under source_sha256 still blocked"
+
   # codex-hooks.json is a hooks manifest whose values are SHA-256 trust pins of
   # hook scripts. For the 64-hex pattern only, a run is exempt when the file's
   # basename is exactly codex-hooks.json AND the run sits in the pin shape

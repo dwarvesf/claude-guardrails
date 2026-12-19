@@ -264,6 +264,11 @@ scan_repo() {
   # 64 long could not match the rule anyway). Every other pattern scans the
   # full text, so a key on an exempt line or in a lockfile still blocks.
   #
+  # Digest keys, 64-hex pattern only: sed also masks the hex value of a key
+  # named exactly sha256 or *_sha256 when key or value is quoted (JSON
+  # "source_sha256": "<hex>", TOML sha256 = "<hex>"). Same line only; any
+  # other key stays scanned.
+  #
   # Pin shape, 64-hex pattern only: `codex-hooks.json` is a hooks manifest whose
   # values are SHA-256 trust pins of hook scripts, written as a shell compare
   # inside a JSON string: `... | grep -q '^<hex> ' || ...`. For a file whose
@@ -314,6 +319,7 @@ scan_repo() {
     }
     END { print "\002"; for (i = 1; i <= k; i++) print dv[i] }
   ' | LC_ALL=C sed -E -e "/^$sep\$/,\$s/sha256(: ?|=|-| [\"'])[[:xdigit:]]+/<sha256>/g" \
+      -e "/^$sep\$/,\$s/(^|[^[:alnum:]_.-])([[:alnum:]_]*_)?sha256[\"']?[[:space:]]*[:=][[:space:]]*[\"']?[[:xdigit:]]+/\1<sha256>/g" \
       -e "/^$pinmark/s/'\^[0-9a-f]+ '/<pin>/g" -e "s/^$pinmark//" \
     | LC_ALL=C tr '\200-\377' '?')" || {
     echo "scan-commit: extracting the staged lines failed in $repo" >&2
