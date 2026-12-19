@@ -8,11 +8,11 @@ All notable changes to claude-guardrails are documented here. Format loosely fol
 
 ### Fixed
 
-- **`lite/scan-commit.sh`, `full/scan-commit.sh`** - a quoted digest key no longer trips the 64-hex rule. A JSON line such as `"source_sha256": "<64 hex>"` blocked the commit, because the quote after the key defeated the `sha256:` mask. For that pattern only, the value of a key named exactly `sha256` or `*_sha256` is now masked, with key or value quoted or not, on the same line. `api_key`, `sha256_secret`, `api-sha256`, uppercase keys, a bare 64-hex and a second key on the same line still block, and every other pattern still scans the whole line. **Accepted tradeoff:** a real 64-hex key stored under `sha256` or `*_sha256` now passes. `scan-secrets.sh` is unchanged.
+- **`lite/scan-commit.sh`, `full/scan-commit.sh`** - a quoted digest key no longer trips the 64-hex rule. A JSON line such as `"source_sha256": "<64 hex>"` blocked the commit, because the quote after the key defeated the `sha256:` mask. For that pattern only, a line is now masked when it is nothing but a digest key, `:` or `=`, exactly 64 hex and an optional comma. The key is the whole word `sha256` or ends in `_sha256`, bare or in matching quotes. `"api_key sha256"`, `"foo/sha256"`, `sha256_secret`, uppercase keys, a bare 64-hex, a one-line JSON object and any trailing text still block, and every other pattern still scans the whole line. **Accepted tradeoff:** a real 64-hex key stored under `sha256` or `*_sha256` now passes. An unquoted line such as `api_key sha256: <64 hex>` still passes through the older `sha256:` marker mask, as it did before this release. `scan-secrets.sh` is unchanged.
 
 ### Added
 
-- **`scan-commit-cargo-lock` scenario, 21 more assertions** - 6 digest-key forms pass; 15 other keys, bare runs, split lines and a key under `source_sha256` block. Against the previous hook the 5 quoted forms fail.
+- **`scan-commit-cargo-lock` scenario, 37 more assertions** - 6 digest-key forms and 2 documented limits pass; 29 other keys, bare runs, extra text, split lines and a key under `source_sha256` block. Against the previous hook the 5 quoted forms fail.
 
 ## [0.4.4] - 2026-12-12
 

@@ -611,7 +611,7 @@ test_scan_commit_cargo_lock() {
   # *_sha256 passes, with key or value quoted or not. Any other key blocks.
   run_case "map.yml" "source_sha256: $HEX" "0" "source_sha256: <hex> allowed"
   run_case "responsibilities.json" "  \"source_sha256\": \"$HEX\"," "0" "JSON source_sha256 allowed"
-  run_case "a.json" "{\"config_sha256\":\"$HEX\"}" "0" "compact JSON *_sha256 allowed"
+  run_case "a.json" "    \"config_sha256\":\"$HEX\"," "0" "indented compact *_sha256 allowed"
   run_case "a.json" "  \"sha256\": \"$HEX\"" "0" "JSON sha256 allowed"
   run_case "map.yml" "source_sha256: '$HEX'" "0" "single-quoted YAML source_sha256 allowed"
   run_case "a.toml" "sha256 = \"$HEX\"" "0" "TOML sha256 allowed"
@@ -630,6 +630,25 @@ test_scan_commit_cargo_lock() {
   run_case "a.json" "\"source_sha256\":
 \"$HEX\"" "2" "value on the line after its digest key still blocked"
   run_case "a.json" "\"source_sha256\": \"$AK\"" "2" "key under source_sha256 still blocked"
+
+  # The whole line must be the digest key, the separator, 64 hex, and at most a
+  # comma. A key that only ends in the word sha256 blocks.
+  for key in "api_key sha256" "password sha256" "foo sha256" "foo/sha256" "foo:sha256"; do
+    run_case "a.json" "  \"$key\": \"$HEX\"" "2" "JSON \"$key\" still blocked"
+  done
+  local lead
+  for lead in "api_key sha256 = " "foo sha256 : " "foo/sha256 = " "api_key sha256 = \"" "api_key \"sha256\": "; do
+    run_case "a.env" "$lead$HEX" "2" "${lead}<hex> still blocked"
+  done
+  run_case "a.json" "\"sha256': \"$HEX\"" "2" "mismatched key quotes still blocked"
+  run_case "a.json" "\"sha256\": \"$HEX\" x" "2" "text after the value still blocked"
+  run_case "a.json" "{\"config_sha256\":\"$HEX\"}" "2" "compact JSON object on one line still blocked"
+  run_case "a.json" "\"sha256\": \"$HEX\", \"k\": 1" "2" "second key after the digest key still blocked"
+
+  # Documented limit, unchanged from main: the older "sha256: " marker mask
+  # passes an unquoted line whatever precedes the word.
+  run_case "a.env" "api_key sha256: $HEX" "0" "limit (same on main): api_key sha256: <hex>"
+  run_case "a.env" "foo sha256: $HEX" "0" "limit (same on main): foo sha256: <hex>"
 
   # codex-hooks.json is a hooks manifest whose values are SHA-256 trust pins of
   # hook scripts. For the 64-hex pattern only, a run is exempt when the file's
