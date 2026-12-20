@@ -696,12 +696,12 @@ k=$AK" "2" "key on the next line of codex-hooks.json still blocked"
   # the hook in its own process group (killed after 10 s), and assert it exits
   # "$2" in under 2 s.
   run_timed() {
-    local prog="$1" expected="$2" label="$3" out
+    local prog="$1" expected="$2" label="$3" file="${4:-big.json}" out
     rm -rf "$REPO"
     mkdir -p "$REPO"
     ( cd "$REPO" && git init -q && git config user.email test@example.com \
         && git config user.name "Scan Commit Test" \
-        && awk -v h="$HEX" "BEGIN { $prog }" > big.json && git add big.json )
+        && awk -v h="$HEX" "BEGIN { $prog }" > "$file" && git add "$file" )
     out="$(echo "$INPUT" | perl -MTime::HiRes=time -e '
       my $t = time; my $pid = fork;
       if (!$pid) { setpgrp; exec @ARGV }
@@ -715,6 +715,76 @@ k=$AK" "2" "key on the next line of codex-hooks.json still blocked"
     "0" "2.2 MB line of 30k sha256-marked digests scans in <2s"
   run_timed 'for (i = 0; i < 200000; i++) printf "sha256:a"; print ""' \
     "0" "1.6 MB line of sha256:a scans in <2s"
+  run_timed 'for (i = 0; i < 200000; i++) printf "_AUDIENCE"; print ""' \
+    "0" "1.8 MB key-like line in wrangler.jsonc scans in <2s" "wrangler.jsonc"
+
+  # Cloudflare Access audience tags, 64-hex pattern only: a public identifier.
+  # It passes only in wrangler.toml, wrangler.json or wrangler.jsonc, on a line
+  # that is nothing but a key, the separator, the quoted value and an optional
+  # comma, where the key ends in _AUDIENCE or is aud or AUD.
+  local aud="    \"OPS_AUDIENCE\": \"$HEX\","
+
+  # Stage every "<path> <content>" pair in one fresh repo, run the hook, assert
+  # exit code "$2".
+  aud_case() {
+    local label="$1" expected="$2" code
+    shift 2
+    rm -rf "$REPO"
+    mkdir -p "$REPO"
+    ( cd "$REPO" && git init -q && git config user.email test@example.com \
+        && git config user.name "Scan Commit Test" \
+        && while [[ $# -ge 2 ]]; do
+             mkdir -p "$(dirname "$1")" && printf '%s\n' "$2" > "$1"
+             shift 2
+           done \
+        && git add -A -f )
+    set +e
+    echo "$INPUT" | "$HOOK" >/dev/null 2>&1
+    code=$?
+    set -e
+    assert_eq "$code" "$expected" "$label"
+  }
+
+  aud_case "audience: three pilot wrangler.jsonc lines allowed" 0 \
+    apps/customs/worker/inside/wrangler.jsonc "$aud" \
+    apps/translate/worker/inside/wrangler.jsonc "$aud" \
+    apps/parkdesk/worker/inside/wrangler.jsonc "$aud"
+  aud_case "audience: wrangler.json last key without comma allowed" 0 wrangler.json "  \"OPS_AUDIENCE\": \"$HEX\""
+  aud_case "audience: wrangler.toml bare key allowed" 0 wrangler.toml "OPS_AUDIENCE = \"$HEX\""
+  aud_case "audience: wrangler.toml literal string allowed" 0 wrangler.toml "OPS_AUDIENCE = '$HEX'"
+  aud_case "audience: \"aud\" allowed" 0 wrangler.jsonc "  \"aud\": \"$HEX\","
+  aud_case "audience: \"AUD\" allowed" 0 wrangler.jsonc "  \"AUD\": \"$HEX\","
+  aud_case "audience: CRLF line allowed" 0 wrangler.jsonc "$aud"$'\r'
+  # The wrangler mark must not switch off the digest-key exemption.
+  aud_case "audience: sha256 key in wrangler.toml still allowed" 0 wrangler.toml "sha256 = \"$HEX\""
+  aud_case "audience: *_sha256 key in wrangler.jsonc still allowed" 0 wrangler.jsonc "  \"source_sha256\": \"$HEX\","
+
+  # Still blocked: same value, other key.
+  for key in api_key OPS_SECRET AUDIENCE OPS_AUDIENCE_KEY OPS_AUDIENCES ops_audience Aud MY_AUD OPS_AUD aud_secret OPS-X_AUDIENCE; do
+    aud_case "audience: wrangler.jsonc key $key still blocked" 2 wrangler.jsonc "  \"$key\": \"$HEX\","
+  done
+  # Still blocked: same line, other file.
+  local f
+  for f in a.json .env .env.production .dev.vars wrangler.yaml wrangler.jsonc.bak \
+      my-wrangler.toml Wrangler.toml wrangler.toml/config notes.txt; do
+    aud_case "audience: OPS_AUDIENCE line in $f still blocked" 2 "$f" "$aud"
+  done
+  aud_case "audience: .env assignment still blocked" 2 .env "OPS_AUDIENCE=$HEX"
+  aud_case "audience: .env quoted assignment still blocked" 2 .env "OPS_AUDIENCE=\"$HEX\""
+  # Still blocked: the line holds more than the key and the value.
+  aud_case "audience: second key on the audience line still blocked" 2 wrangler.jsonc "{\"OPS_AUDIENCE\": \"$HEX\", \"api_key\": \"$HEX\"}"
+  aud_case "audience: comment after the value still blocked" 2 wrangler.jsonc "$aud // $HEX"
+  aud_case "audience: bare 64-hex line after it still blocked" 2 wrangler.jsonc "$aud
+  \"$HEX\""
+  aud_case "audience: value on the line after its key still blocked" 2 wrangler.jsonc "  \"OPS_AUDIENCE\":
+  \"$HEX\""
+  aud_case "audience: unquoted value still blocked" 2 wrangler.toml "OPS_AUDIENCE = $HEX"
+  aud_case "audience: 0x-prefixed value still blocked" 2 wrangler.jsonc "  \"OPS_AUDIENCE\": \"0x$HEX\","
+  aud_case "audience: fake AWS key under OPS_AUDIENCE still blocked" 2 wrangler.jsonc "  \"OPS_AUDIENCE\": \"$AK\","
+  # The exemption ends with the wrangler file, and no file can forge the mark.
+  aud_case "audience: .env next to a good wrangler.jsonc still blocked" 2 wrangler.jsonc "$aud" .env "OPS_AUDIENCE=$HEX"
+  aud_case "audience: later file after wrangler.jsonc still blocked" 2 wrangler.jsonc "$aud" z.json "$aud"
+  aud_case "audience: forged mark byte in another file still blocked" 2 a.json $'\004'"$aud"
 
   # Invalid UTF-8 under a UTF-8 locale: BSD awk used to abort on the bad byte,
   # cutting the scan short so a key on a later line passed.

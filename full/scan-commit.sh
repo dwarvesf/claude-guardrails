@@ -285,6 +285,15 @@ scan_repo() {
   # long line in some awks (BSD awk), and a hook that times out lets the commit
   # through; sed is linear on the same input.
   #
+  # Access audience tags, 64-hex pattern only: the AUD tag of a Cloudflare
+  # Access app is a public identifier. For a file whose basename is exactly
+  # wrangler.toml, wrangler.json or wrangler.jsonc, awk marks each digest-view
+  # line with "\004" (replaced in added-line text, like "\003"), and sed masks a
+  # line that is nothing but a key, the separator, the quoted 64 hex and an
+  # optional comma. The key ends in _AUDIENCE or is aud or AUD, bare or in
+  # matching quotes. Any other key or file still blocks. This mask runs first
+  # and strips the mark, so the digest rules below still see these lines.
+  #
   # awk and sed run with LC_ALL=C: under a UTF-8 locale BSD awk aborts on an
   # invalid byte sequence and BSD sed refuses the line, which cut the scanned
   # text short and let a key on a later line through. jq -R reads the bytes
@@ -293,14 +302,14 @@ scan_repo() {
   # A failed stage, or output without the "\002" line that awk prints last
   # (checked in jq), fails the scan. The mask uses [[:xdigit:]]: BSD sed in the
   # C locale is several times slower on a [0-9a-fA-F] range.
-  local sep=$'\002' pinmark=$'\003'
-  local dk='([[:alnum:]_]*_)?sha256' hx='[[:xdigit:]]{64}'
+  local sep=$'\002' pinmark=$'\003' audmark=$'\004'
+  local dk='([[:alnum:]_]*_)?sha256' hx='[[:xdigit:]]{64}' ak='([[:alnum:]_]*_AUDIENCE|aud|AUD)'
   added="$(set -o pipefail; echo "$diff" | LC_ALL=C awk '
     BEGIN {
       split("uv.lock poetry.lock Pipfile.lock package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock go.sum Gemfile.lock flake.lock composer.lock Package.resolved SHA256SUMS", a, " ")
       for (i in a) lock[a[i]] = 1
     }
-    /^diff --git /    { hdr = 1; cargo = 0; skip = 0; pin = 0; next }
+    /^diff --git /    { hdr = 1; cargo = 0; skip = 0; pin = 0; wr = 0; next }
     /^@@/             { hdr = 0 }
     /^\+\+\+ / && hdr {
       path = substr($0, 5)
@@ -310,17 +319,20 @@ scan_repo() {
       cargo = (parts[n] == "Cargo.lock")
       skip = (parts[n] in lock) || parts[n] ~ /\.sha256$/
       pin = (parts[n] == "codex-hooks.json")
+      wr = (parts[n] == "wrangler.toml" || parts[n] == "wrangler.json" || parts[n] == "wrangler.jsonc")
       next
     }
     /^\+/ {
       line = substr($0, 2)
-      if (index(line, "\002") || index(line, "\003")) gsub(/[\002\003]/, "?", line)
+      if (index(line, "\002") || index(line, "\003") || index(line, "\004")) gsub(/[\002\003\004]/, "?", line)
       if (cargo && length(line) == 77 && line ~ /^checksum = "[0-9a-f]+"$/) next
       print line
-      if (!skip) dv[++k] = (pin ? "\003" line : line)
+      if (!skip) dv[++k] = (pin ? "\003" line : (wr ? "\004" line : line))
     }
     END { print "\002"; for (i = 1; i <= k; i++) print dv[i] }
-  ' | LC_ALL=C sed -E -e "/^$sep\$/,\$s/sha256(: ?|=|-| [\"'])[[:xdigit:]]+/<sha256>/g" \
+  ' | LC_ALL=C sed -E -e "s/^${audmark}[[:space:]]*(\"$ak\"|'$ak'|$ak)[[:space:]]*[:=][[:space:]]*(\"$hx\"|'$hx')[[:space:]]*,?[[:space:]]*\$/<audience>/" \
+      -e "s/^$audmark//" \
+      -e "/^$sep\$/,\$s/sha256(: ?|=|-| [\"'])[[:xdigit:]]+/<sha256>/g" \
       -e "/^$sep\$/,\$s/^[[:space:]]*(\"$dk\"|'$dk'|$dk)[[:space:]]*[:=][[:space:]]*(\"$hx\"|'$hx'|$hx)[[:space:]]*,?[[:space:]]*\$/<sha256>/" \
       -e "/^$pinmark/s/'\^[0-9a-f]+ '/<pin>/g" -e "s/^$pinmark//" \
     | LC_ALL=C tr '\200-\377' '?')" || {
