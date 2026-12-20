@@ -4,6 +4,16 @@ All notable changes to claude-guardrails are documented here. Format loosely fol
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-21
+
+### Fixed
+
+- **`lite/scan-commit.sh`, `full/scan-commit.sh`** - a Cloudflare Access audience tag no longer trips the 64-hex rule in a wrangler config. The tag is a public identifier. For that pattern only, a line is masked when the file's basename is exactly `wrangler.toml`, `wrangler.json` or `wrangler.jsonc` and the line is nothing but a key, `:` or `=`, a quoted 64 hex and an optional comma. The key ends in `_AUDIENCE` or is `aud` or `AUD`, bare or in matching quotes. Any other key, file or line shape still blocks. **Accepted tradeoff:** a real 64-hex secret stored under such a key in a wrangler config now passes. `scan-secrets.sh` is unchanged.
+
+### Added
+
+- **`scan-commit-cargo-lock` scenario, 43 more assertions** - 9 lines pass, 33 block and 1 long wrangler line scans in under 2 s. Against the previous hook the 7 audience pass cases fail.
+
 ## [0.4.5] - 2026-12-19
 
 ### Fixed
