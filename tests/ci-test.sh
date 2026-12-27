@@ -701,7 +701,7 @@ k=$AK" "2" "key on the next line of codex-hooks.json still blocked"
     mkdir -p "$REPO"
     ( cd "$REPO" && git init -q && git config user.email test@example.com \
         && git config user.name "Scan Commit Test" \
-        && awk -v h="$HEX" "BEGIN { $prog }" > "$file" && git add "$file" )
+        && mkdir -p "$(dirname "$file")" && awk -v h="$HEX" "BEGIN { $prog }" > "$file" && git add "$file" )
     out="$(echo "$INPUT" | perl -MTime::HiRes=time -e '
       my $t = time; my $pid = fork;
       if (!$pid) { setpgrp; exec @ARGV }
@@ -785,6 +785,73 @@ k=$AK" "2" "key on the next line of codex-hooks.json still blocked"
   aud_case "audience: .env next to a good wrangler.jsonc still blocked" 2 wrangler.jsonc "$aud" .env "OPS_AUDIENCE=$HEX"
   aud_case "audience: later file after wrangler.jsonc still blocked" 2 wrangler.jsonc "$aud" z.json "$aud"
   aud_case "audience: forged mark byte in another file still blocked" 2 a.json $'\004'"$aud"
+
+  # Repokit channel lines, 64-hex pattern only: the public checksums in
+  # repokit/channel.txt pass, on a line of the exact form Repokit writes.
+  chan_case() { local want="$1" label="$2"; shift 2; aud_case "channel: $label" "$want" "$@"; }
+  local H="$HEX" NL=$'\n' UP D64 KEY="$AK" PEM T0 SIG SUMS START ROBOT F k
+  UP="$(printf 'AB%.0s' $(seq 32))"
+  D64="$(printf '12%.0s' $(seq 32))"
+  PEM="$(printf -- '-----BEGIN %s KEY-----' 'RSA PRIVATE')"
+  T0=2026-12-27T08:17:20Z
+  SIG="owner:$(printf 'Ab+/%.0s' $(seq 21))Ab=="
+  SUMS="darwin_arm64=$H darwin_amd64=$H linux_amd64=$H linux_arm64=$H"
+  START="1 $T0 start 0.24.0 $SUMS before=$H $SIG"
+  ROBOT="${SIG/owner:/robot:}"
+  F=repokit/channel.txt
+  # Each line form that Repokit writes.
+  chan_case 0 "header and start line" $F "repokit-channel 1${NL}$START"
+  chan_case 0 "the folder repokit deeper in the repo" src/$F "$START"
+  chan_case 0 "trial line" $F "2 $T0 trial 0.25.0-rc.1 back-to 0.24.0 $SUMS before=$H $SIG"
+  chan_case 0 "stop line, robot key" $F "3 $T0 stop 0.25.0 before=$H $ROBOT"
+  chan_case 0 "unsafe line" $F "3 $T0 unsafe 0.25.0 before=$H $SIG"
+  chan_case 0 "go line" $F "4 $T0 go 2 before=$H $ROBOT"
+  chan_case 0 "date line" $F "5 $T0 date before=$H $ROBOT"
+  chan_case 0 "revoke line, spare key" $F "6 $T0 revoke owner before=$H ${SIG/owner:/spare:}"
+  # The same line in another file.
+  for f in channel.txt notes.txt other/channel.txt repokit/notes.txt repokit/channel.txt.bak repokit/my-channel.txt my-repokit/channel.txt Repokit/channel.txt repokit/sub/channel.txt repokit/channel.txt/x .env; do
+    chan_case 2 "still blocked: start line in $f" "$f" "$START"
+  done
+  # A 64-hex value anywhere else in the file or on the line.
+  chan_case 2 "still blocked: bare 64-hex line" $F "$START${NL}$H"
+  chan_case 2 "still blocked: api_key line" $F "$START${NL}api_key=$H"
+  chan_case 2 "still blocked: a known key alone on a line" $F "before=$H"
+  chan_case 2 "still blocked: the four sums with no line around them" $F "$SUMS"
+  for k in api_key windows_amd64 xbefore Before darwin_arm64e; do
+    chan_case 2 "still blocked: $k in place of before" $F "5 $T0 date $k=$H $ROBOT"
+    chan_case 2 "still blocked: $k in place of the first sum" $F "${START/darwin_arm64=/$k=}"
+    chan_case 2 "still blocked: $k added to a good line" $F "${START/ before=/ $k=$H before=}"
+  done
+  chan_case 2 "still blocked: 64-hex after the signature" $F "$START $H"
+  chan_case 2 "still blocked: 64-hex before the number" $F "$H $START"
+  chan_case 2 "still blocked: 64-hex as the line number" $F "$D64 $T0 date before=$H $ROBOT"
+  chan_case 2 "still blocked: 64-hex as the go number" $F "4 $T0 go $D64 before=$H $ROBOT"
+  chan_case 2 "still blocked: 64-hex in the version" $F "${START/0.24.0/0.24.0-$H}"
+  chan_case 2 "still blocked: 64-hex inside the signature" $F "5 $T0 date before=$H robot:$H$(printf 'Z%.0s' $(seq 22))=="
+  chan_case 2 "still blocked: 64-hex in place of the signature" $F "5 $T0 date before=$H robot:$H"
+  chan_case 2 "still blocked: no signature" $F "5 $T0 date before=$H"
+  chan_case 2 "still blocked: another signer" $F "${START/owner:/thief:}"
+  chan_case 2 "still blocked: a sum missing" $F "${START/ linux_arm64=$H/}"
+  chan_case 2 "still blocked: a sum twice" $F "${START/ before=/ linux_arm64=$H before=}"
+  chan_case 2 "still blocked: sums on a stop line" $F "3 $T0 stop 0.25.0 $SUMS before=$H $SIG"
+  chan_case 2 "still blocked: capital hex" $F "5 $T0 date before=$UP $ROBOT"
+  chan_case 2 "still blocked: 0x before the value" $F "5 $T0 date before=0x$H $ROBOT"
+  chan_case 2 "still blocked: leading space" $F " $START"
+  chan_case 2 "still blocked: trailing text" $F "$START # note"
+  chan_case 2 "still blocked: carriage return" $F "$START"$'\r'
+  # Every other pattern still reads the line.
+  chan_case 2 "still blocked: fake AWS key on a line of its own" $F "$START${NL}k=$KEY"
+  chan_case 2 "still blocked: fake AWS key after a good line" $F "$START $KEY"
+  chan_case 2 "still blocked: fake AWS key as the version suffix of a good line" $F "${START/0.24.0/0.24.0-$KEY}"
+  chan_case 2 "still blocked: PEM header" $F "$START${NL}$PEM"
+  # The mark ends with the file, and no file can forge it.
+  chan_case 2 "still blocked: a later file after the channel file" $F "$START" repokit/z.txt "$START"
+  chan_case 2 "still blocked: a .env next to the channel file" $F "$START" .env "TOKEN=$H"
+  chan_case 2 "still blocked: forged mark byte in another file" a.txt $'\005'"$START"
+  chan_case 2 "still blocked: forged mark byte in the channel file" $F $'\005'"$START"
+  chan_case 0 "digest key in the channel file, as in any file" $F "sha256 = \"$H\""
+  run_timed 'printf "1 2026-12-27T08:17:20Z start 0.24.0-"; for (i = 0; i < 400000; i++) printf "a."; print ""' \
+    "0" "800 KB line that almost has the channel form scans in <2s" "repokit/channel.txt"
 
   # Invalid UTF-8 under a UTF-8 locale: BSD awk used to abort on the bad byte,
   # cutting the scan short so a key on a later line passed.

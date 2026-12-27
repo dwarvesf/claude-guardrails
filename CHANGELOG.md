@@ -4,6 +4,16 @@ All notable changes to claude-guardrails are documented here. Format loosely fol
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-27
+
+### Fixed
+
+- **`lite/scan-commit.sh`, `full/scan-commit.sh`** - the public checksums in a Repokit channel file no longer trip the 64-hex rule. For that pattern only, in a file `channel.txt` directly in a folder `repokit`, a line of the exact form Repokit writes: number, time, kind (`start`, `trial`, `stop`, `unsafe`, `go`, `date` or `revoke owner`), the checksums of that kind, `before=<hex>` and one signature. Only the values of `darwin_arm64`, `darwin_amd64`, `linux_amd64`, `linux_arm64` and `before` are exempt. They are checksums of public programs. A 64-hex value elsewhere on that line, any other line in the file, and the same line in another file still block. **Accepted tradeoff:** a real 64-hex secret written as one of those five values, on a line that has the whole form, now passes. `scan-secrets.sh` is unchanged.
+
+### Added
+
+- **`scan-commit-cargo-lock` scenario, 65 more assertions** - 9 lines pass, 55 cases block and 1 long line scans in under 2 s. Against the previous hook the 8 channel pass cases fail.
+
 ## [0.4.6] - 2026-12-21
 
 ### Fixed
