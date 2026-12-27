@@ -294,6 +294,13 @@ scan_repo() {
   # matching quotes. Any other key or file still blocks. This mask runs first
   # and strips the mark, so the digest rules below still see these lines.
   #
+  # Repokit channel lines, 64-hex pattern only: repokit/channel.txt is a public
+  # list of releases with the checksums of public programs. For a file channel.txt
+  # directly in a folder repokit, awk marks each digest-view line with "\005", and
+  # when the whole line has the form Repokit writes (number, time, kind, checksums,
+  # before=, signature), sed masks the values of the four platform keys and before.
+  # A 64-hex run anywhere else on it, any other line or any other file still blocks.
+  #
   # awk and sed run with LC_ALL=C: under a UTF-8 locale BSD awk aborts on an
   # invalid byte sequence and BSD sed refuses the line, which cut the scanned
   # text short and let a key on a later line through. jq -R reads the bytes
@@ -304,12 +311,16 @@ scan_repo() {
   # C locale is several times slower on a [0-9a-fA-F] range.
   local sep=$'\002' pinmark=$'\003' audmark=$'\004'
   local dk='([[:alnum:]_]*_)?sha256' hx='[[:xdigit:]]{64}' ak='([[:alnum:]_]*_AUDIENCE|aud|AUD)'
+  local chmark=$'\005' ch='[0-9a-f]{64}' cv='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' cl
+  cl="[0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
+  cl="$cl ((start $cv|trial $cv back-to $cv) darwin_arm64=$ch darwin_amd64=$ch linux_amd64=$ch linux_arm64=$ch|(stop|unsafe) $cv|go [0-9]+|date|revoke owner)"
+  cl="$cl before=$ch (owner|robot|spare):[0-9A-Za-z+/]{86}=="
   added="$(set -o pipefail; echo "$diff" | LC_ALL=C awk '
     BEGIN {
       split("uv.lock poetry.lock Pipfile.lock package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock go.sum Gemfile.lock flake.lock composer.lock Package.resolved SHA256SUMS", a, " ")
       for (i in a) lock[a[i]] = 1
     }
-    /^diff --git /    { hdr = 1; cargo = 0; skip = 0; pin = 0; wr = 0; next }
+    /^diff --git /    { hdr = 1; cargo = 0; skip = 0; pin = 0; wr = 0; chan = 0; next }
     /^@@/             { hdr = 0 }
     /^\+\+\+ / && hdr {
       path = substr($0, 5)
@@ -320,17 +331,20 @@ scan_repo() {
       skip = (parts[n] in lock) || parts[n] ~ /\.sha256$/
       pin = (parts[n] == "codex-hooks.json")
       wr = (parts[n] == "wrangler.toml" || parts[n] == "wrangler.json" || parts[n] == "wrangler.jsonc")
+      chan = (parts[n] == "channel.txt" && n > 1 && parts[n - 1] == "repokit")
       next
     }
     /^\+/ {
       line = substr($0, 2)
-      if (index(line, "\002") || index(line, "\003") || index(line, "\004")) gsub(/[\002\003\004]/, "?", line)
+      if (index(line, "\002") || index(line, "\003") || index(line, "\004") || index(line, "\005")) gsub(/[\002\003\004\005]/, "?", line)
       if (cargo && length(line) == 77 && line ~ /^checksum = "[0-9a-f]+"$/) next
       print line
-      if (!skip) dv[++k] = (pin ? "\003" line : (wr ? "\004" line : line))
+      if (!skip) dv[++k] = (pin ? "\003" line : (wr ? "\004" line : (chan ? "\005" line : line)))
     }
     END { print "\002"; for (i = 1; i <= k; i++) print dv[i] }
-  ' | LC_ALL=C sed -E -e "s/^${audmark}[[:space:]]*(\"$ak\"|'$ak'|$ak)[[:space:]]*[:=][[:space:]]*(\"$hx\"|'$hx')[[:space:]]*,?[[:space:]]*\$/<audience>/" \
+  ' | LC_ALL=C sed -E \
+      -e "\\#^$chmark$cl\$#s/(darwin_arm64|darwin_amd64|linux_amd64|linux_arm64|before)=$ch/\\1=<sum>/g" -e "s/^$chmark//" \
+      -e "s/^${audmark}[[:space:]]*(\"$ak\"|'$ak'|$ak)[[:space:]]*[:=][[:space:]]*(\"$hx\"|'$hx')[[:space:]]*,?[[:space:]]*\$/<audience>/" \
       -e "s/^$audmark//" \
       -e "/^$sep\$/,\$s/sha256(: ?|=|-| [\"'])[[:xdigit:]]+/<sha256>/g" \
       -e "/^$sep\$/,\$s/^[[:space:]]*(\"$dk\"|'$dk'|$dk)[[:space:]]*[:=][[:space:]]*(\"$hx\"|'$hx'|$hx)[[:space:]]*,?[[:space:]]*\$/<sha256>/" \
